@@ -1,0 +1,822 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
+import { CATEGORIES, FILIERES, MONTHS, isValidPhone } from "@/lib/config";
+
+// Constantes de contact et de configuration de la trésorerie
+const NUMERO_WAVE = "01 51 03 89 20";
+const WHATSAPP_NUMBER = "2250151038920";
+const WHATSAPP_DISPLAY = "+225 0151038920";
+const WHATSAPP_URL = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(
+  "Bonjour AEGCM Bureau Exécutif, j'ai besoin d'assistance concernant ma cotisation."
+)}`;
+
+// Lien marchand Wave sans montant fixe
+const WAVE_LIEN = "https://pay.wave.com/m/M_ci_woXQ0Lbj1VvZ/c/ci/";
+const ADMIN_VIEW = "Espace admin (Trésorière)";
+const ADMIN_PASSWORD = "AEGCMESETEC@2026";
+
+// Montants Wave appliqués selon le type de cotisation (par mois)
+const WAVE_UNIT_AMOUNTS = {
+  etudiant: 206,
+  bureau: 1010,
+};
+
+const emptyForm = { lastName: "", firstName: "", filiere: "", waveNumber: "" };
+
+export default function CotisationApp() {
+  const formRef = useRef(null);
+
+  // Navigation principale ("home" | "contact" | ADMIN_VIEW) et animation d'accueil
+  const [view, setView] = useState("home");
+  const [welcome, setWelcome] = useState("show");
+
+  // État du formulaire de cotisation
+  const [type, setType] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+  const [months, setMonths] = useState([]);
+  const [formError, setFormError] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  // Authentification et visibilité du mot de passe pour l'espace trésorière
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
+
+  // Données, filtres et recherche de la liste des payants dans l'espace admin
+  const [payants, setPayants] = useState([]);
+  const [loadingPayants, setLoadingPayants] = useState(false);
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminFilter, setAdminFilter] = useState("all");
+
+  const activeType = type || "etudiant";
+  const category = type ? CATEGORIES[type] : null;
+  const unitAmount = category ? category.unitAmount : CATEGORIES.etudiant.unitAmount;
+  const waveUnitAmount = WAVE_UNIT_AMOUNTS[activeType] ?? WAVE_UNIT_AMOUNTS.etudiant;
+  const monthMultiplier = Math.max(months.length, 1);
+  const calculatedWaveTotal = monthMultiplier * waveUnitAmount;
+
+  // Fait disparaître progressivement la bannière de bienvenue après chargement
+  useEffect(() => {
+    const t1 = setTimeout(() => setWelcome("fade"), 2000);
+    const t2 = setTimeout(() => setWelcome("done"), 2650);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, []);
+
+  // Récupère la liste des payants depuis l'API
+  const loadPayants = useCallback(async () => {
+    setLoadingPayants(true);
+    try {
+      const res = await fetch("/api/payants", { cache: "no-store" });
+      const data = await res.json();
+      const list = Array.isArray(data)
+        ? data
+        : Array.isArray(data.payants)
+        ? data.payants
+        : Array.isArray(data.payments)
+        ? data.payments
+        : [];
+      setPayants(list);
+    } catch {
+      setPayants([]);
+    } finally {
+      setLoadingPayants(false);
+    }
+  }, []);
+
+  // Recharge les payants dès que l'espace admin est déverrouillé
+  useEffect(() => {
+    if (view === ADMIN_VIEW && isAdminUnlocked) {
+      loadPayants();
+    }
+  }, [view, isAdminUnlocked, loadPayants]);
+
+  // Change de vue et remonte en haut de la page
+  function goTo(nextView) {
+    setView(nextView);
+    setPasswordError("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // Vérifie le mot de passe admin et ouvre la liste des payants
+  function handleAdminLogin(e) {
+    e.preventDefault();
+    if (passwordInput === ADMIN_PASSWORD) {
+      setIsAdminUnlocked(true);
+      setPasswordError("");
+      setPasswordInput("");
+      setShowPassword(false);
+      loadPayants();
+    } else {
+      setPasswordError("Mot de passe incorrect.");
+    }
+  }
+
+  // Verrouille l'espace admin et réinitialise les champs de connexion
+  function handleAdminLock() {
+    setIsAdminUnlocked(false);
+    setPasswordInput("");
+    setShowPassword(false);
+    setPasswordError("");
+  }
+
+  // Sélectionne le type de cotisation (Étudiant ou Bureau)
+  function selectType(nextType) {
+    setType(nextType);
+    setFormError("");
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  }
+
+  // Met à jour un champ texte ou sélecteur du formulaire
+  function updateField(event) {
+    const { name, value } = event.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+  }
+
+  // Ajoute ou retire un mois sélectionné
+  function toggleMonth(month) {
+    setMonths((prev) => {
+      const next = prev.includes(month) ? prev.filter((m) => m !== month) : [...prev, month];
+      return MONTHS.filter((m) => next.includes(m));
+    });
+  }
+
+  // Copie le numéro Wave dans le presse-papiers
+  async function copyNumber() {
+    try {
+      await navigator.clipboard.writeText(NUMERO_WAVE.replace(/\s/g, ""));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+    }
+  }
+
+  // Valide le formulaire, enregistre le payant puis redirige vers Wave avec le montant calculé (206F / 1010F par mois)
+  async function payer(event) {
+    if (event) event.preventDefault();
+    setFormError("");
+
+    const valeur = calculatedWaveTotal;
+    if (!valeur || valeur < 100) {
+      setFormError("Montant invalide (minimum 100 FCFA).");
+      return;
+    }
+
+    if (form.waveNumber.trim() && !isValidPhone(form.waveNumber.trim())) {
+      setFormError("Numéro Wave invalide : saisissez 10 chiffres (ex. 0700000000).");
+      return;
+    }
+
+    try {
+      await fetch("/api/payants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lastName: form.lastName.trim(),
+          firstName: form.firstName.trim(),
+          filiere: form.filiere,
+          type: category ? category.formTitle : activeType,
+          months,
+          waveNumber: form.waveNumber.trim(),
+          montant: valeur,
+        }),
+      });
+    } catch {
+    }
+
+    const separateur = WAVE_LIEN.includes("?") ? "&" : "?";
+    window.location.href = `${WAVE_LIEN}${separateur}amount=${valeur}`;
+  }
+
+  // Filtre les payants selon la catégorie choisie et le texte de recherche
+  const filteredPayants = useMemo(() => {
+    const q = adminSearch.trim().toLowerCase();
+    return payants.filter((item) => {
+      const typeVal = String(item.type || item.category || "").toLowerCase();
+      if (adminFilter === "etudiant" && !typeVal.includes("étudiant") && !typeVal.includes("etudiant")) {
+        return false;
+      }
+      if (adminFilter === "bureau" && !typeVal.includes("bureau")) {
+        return false;
+      }
+      if (!q) return true;
+
+      const fullName = `${item.lastName || ""} ${item.firstName || ""} ${item.member || item.nom || ""}`;
+      const monthsText = Array.isArray(item.months) ? item.months.join(", ") : item.months || "";
+      const refText = item.reference || item.ref || "";
+      const txId = item.transactionId || item.txId || item.idTransaction || "";
+      const waveNum = item.waveNumber || item.payerWave || item.wave || "";
+      const filiere = item.filiere || "";
+
+      return [fullName, monthsText, refText, txId, waveNum, filiere, typeVal]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [payants, adminSearch, adminFilter]);
+
+  // Calcule le total des montants affichés dans l'espace admin
+  const totalMontantAdmin = useMemo(
+    () => filteredPayants.reduce((sum, item) => sum + (Number(item.montant ?? item.amount ?? 0) || 0), 0),
+    [filteredPayants]
+  );
+
+  // Exporte la liste filtrée des payants au format CSV compatible Excel
+  function exportPayantsExcel() {
+    const headers = [
+      "Date",
+      "Référence",
+      "Nom",
+      "Prénom",
+      "Filière",
+      "Type de cotisation",
+      "Mois",
+      "Montant (FCFA)",
+      "Wave (Payeur)",
+      "ID Transaction",
+    ];
+
+    const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+
+    const rows = filteredPayants.map((item, idx) => {
+      const monthsStr = Array.isArray(item.months) ? item.months.join(", ") : item.months || "-";
+      const dateStr = item.date ? new Date(item.date).toLocaleString("fr-FR") : item.createdAt || "-";
+      const refStr = item.reference || item.ref || `AEGCM-${String(item.id || idx + 1).slice(-6)}`;
+      const txStr = item.transactionId || item.txId || item.idTransaction || "-";
+      const waveStr = item.waveNumber || item.payerWave || item.wave || "-";
+      const amountNum = Number(item.montant ?? item.amount ?? 0) || 0;
+
+      return [
+        escapeCsv(dateStr),
+        escapeCsv(refStr),
+        escapeCsv(item.lastName || item.nom || "-"),
+        escapeCsv(item.firstName || item.prenom || "-"),
+        escapeCsv(item.filiere || "-"),
+        escapeCsv(item.type || item.category || "-"),
+        escapeCsv(monthsStr),
+        escapeCsv(amountNum),
+        escapeCsv(waveStr),
+        escapeCsv(txStr),
+      ];
+    });
+
+    const csvContent =
+      "\uFEFF" + [headers.map(escapeCsv).join(";"), ...rows.map((r) => r.join(";"))].join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const today = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute("download", `liste-payants-aegcm-${today}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <>
+      {/* Barre de navigation supérieure avec titre sur deux lignes et accès aux vues */}
+      <header className="navbar">
+        <a
+          href="#accueil"
+          className="brand-title"
+          onClick={(e) => {
+            e.preventDefault();
+            goTo("home");
+          }}
+        >
+          AEGCM-<span>TRÉSORERIE</span>
+          <br />
+          <span style={{ fontSize: "0.75em", display: "block", color: "#000000" }}>
+            ESETEC YAMOUSSOUKRO
+          </span>
+        </a>
+        <nav className="nav-actions" aria-label="Navigation principale">
+          <button type="button" className={`nav-btn${view === "home" ? " active" : ""}`} onClick={() => goTo("home")}>
+            Accueil
+          </button>
+          <button type="button" className={`nav-btn${view === "contact" ? " active" : ""}`} onClick={() => goTo("contact")}>
+            Contact
+          </button>
+          <button
+            type="button"
+            className={`nav-btn${view === ADMIN_VIEW ? " active" : ""}`}
+            style={{ backgroundColor: "#ea580c", color: "#ffffff", borderColor: "#ea580c" }}
+            onClick={() => goTo(ADMIN_VIEW)}
+          >
+            {ADMIN_VIEW}
+          </button>
+        </nav>
+      </header>
+
+      <main className="main-container">
+        {/* Vue Accueil : choix du type de cotisation et formulaire de paiement Wave */}
+        <div id="homeView" className={view === "home" ? "" : "hidden"}>
+          <section className="hero-stage" aria-live="polite">
+            {welcome !== "done" && (
+              <div className={`welcome-banner${welcome === "fade" ? " fade-out" : ""}`}>
+                Bienvenue dans AEGCM-TRÉSORERIE
+              </div>
+            )}
+
+            {welcome === "done" && (
+              <div className="choice-panel visible">
+                <h1 className="choice-prompt">Choisissez la cotisation à effectuer</h1>
+                <div className="cotisation-buttons">
+                  <button
+                    type="button"
+                    className={`choice-btn btn-student${type === "etudiant" ? " selected" : ""}`}
+                    onClick={() => selectType("etudiant")}
+                  >
+                    <span>COTISATIONS ÉTUDIANTS</span>
+                    <span>(200F)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-btn btn-bureau${type === "bureau" ? " selected" : ""}`}
+                    onClick={() => selectType("bureau")}
+                  >
+                    <span>COTISATIONS MEMBRE DU BUREAU</span>
+                    <span>(1000F)</span>
+                  </button>
+                </div>
+
+                <div className="logo-below-buttons">
+                  <Image
+                    src="/logo-aegcm.jpeg"
+                    alt="Logo AEGCM — Amicale des Étudiants du Génie Civil et Minier"
+                    width={205}
+                    height={205}
+                    priority
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Formulaire détaillé affiché après sélection d'une catégorie */}
+          <section
+            ref={formRef}
+            className={`form-card${type ? " active" : ""}`}
+            aria-label="Formulaire de cotisation"
+          >
+            <div className="form-header">
+              <h2>{category ? category.formTitle : "Formulaire de cotisation"}</h2>
+              <span className={`tarif-badge${type === "bureau" ? " bureau" : ""}`}>
+                Tarif : {unitAmount} F / mois
+              </span>
+            </div>
+
+            <form id="cotisationForm" onSubmit={payer} noValidate>
+              {/* Bloc numéro Wave de réception avec bouton copier */}
+              <div className="amount-box" style={{ marginBottom: "1.25rem" }}>
+                <div className="helper-text">Numéro Wave de réception</div>
+                <div className="wave-number">{NUMERO_WAVE}</div>
+                <button type="button" className="copy-btn" onClick={copyNumber}>
+                  {copied ? "Numéro copié ✓" : "Copier le numéro"}
+                </button>
+              </div>
+
+              <div className="form-grid">
+                <div className="field-group">
+                  <label htmlFor="lastName">Nom</label>
+                  <input type="text" id="lastName" name="lastName" placeholder="Ex. Koné" value={form.lastName} onChange={updateField} />
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="firstName">Prénom</label>
+                  <input type="text" id="firstName" name="firstName" placeholder="Ex. Aminata" value={form.firstName} onChange={updateField} />
+                </div>
+
+                <div className="field-group full-width">
+                  <label htmlFor="filiere">Filière</label>
+                  <select id="filiere" name="filiere" value={form.filiere} onChange={updateField}>
+                    <option value="">-- Sélectionnez votre filière --</option>
+                    {FILIERES.map((f) => (
+                      <option key={f} value={f}>{f}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field-group full-width">
+                  <label>Mois (Janvier à Décembre)</label>
+                  <span className="helper-text">Cliquez sur un ou plusieurs mois pour mettre à jour le montant suggéré.</span>
+                  <div className="months-calendar">
+                    {MONTHS.map((month) => {
+                      const checked = months.includes(month);
+                      return (
+                        <label key={month} className={`month-chip${checked ? " checked" : ""}`}>
+                          <input type="checkbox" name="months" value={month} checked={checked} onChange={() => toggleMonth(month)} />
+                          {month}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="field-group full-width">
+                  <label htmlFor="waveNumber">Votre numéro Wave (optionnel)</label>
+                  <input type="tel" id="waveNumber" name="waveNumber" placeholder="Ex. 0700000000" value={form.waveNumber} onChange={updateField} />
+                </div>
+              </div>
+
+              <div className="summary-box">
+                <div>
+                  <div className="helper-text">
+                    {months.length === 0
+                      ? "Aucun mois sélectionné"
+                      : `Mois (${months.length}) : ${months.join(", ")}`}
+                  </div>
+                  <div className="summary-total">
+                    Montant Wave : {calculatedWaveTotal} F
+                  </div>
+                </div>
+                <div className="merchant-badge">Redirection directe Wave</div>
+              </div>
+
+              {formError && <div className="form-error" role="alert">{formError}</div>}
+
+              <button type="submit" className="pay-wave-btn" onClick={payer}>
+                Payer avec Wave
+              </button>
+            </form>
+          </section>
+        </div>
+
+        {/* Vue Contact : informations du bureau exécutif, lien WhatsApp et retour accueil */}
+        <section className={`contact-view${view === "contact" ? " active" : ""}`} aria-label="Contact Trésorerie AEGCM">
+          <h2>Contact — Trésorerie AEGCM</h2>
+          <p>
+            Besoin d&apos;assistance pour votre cotisation ? Contactez directement la trésorerie de l&apos;association.
+          </p>
+
+          <div className="contact-cards">
+            <div className="contact-item">
+              <strong>Trésorerie Générale</strong>
+              <span>AEGCM Bureau Exécutif</span>
+            </div>
+            <div className="contact-item">
+              <strong>Téléphone / WhatsApp</strong>
+              <span>{WHATSAPP_DISPLAY}</span>
+            </div>
+            <div className="contact-item">
+              <strong>Numéro Wave</strong>
+              <span>{NUMERO_WAVE}</span>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", justifyContent: "center", marginTop: "1.25rem" }}>
+            <a
+              href={WHATSAPP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="back-home-btn"
+              style={{
+                backgroundColor: "#111827",
+                color: "#ffffff",
+                borderColor: "#111827",
+                textDecoration: "none",
+              }}
+            >
+              WhatsApp AEGCM Bureau Exécutif
+            </a>
+            <button
+              type="button"
+              className="back-home-btn"
+              style={{ backgroundColor: "#ea580c", color: "#ffffff", borderColor: "#ea580c" }}
+              onClick={() => goTo("home")}
+            >
+              Retour à l&apos;accueil
+            </button>
+          </div>
+        </section>
+
+        {/* Vue Espace Admin : connexion sécurisée puis liste filtrable et exportable des payants */}
+        {view === ADMIN_VIEW && (
+          <section aria-label="Espace Administrateur — Liste des payants" style={{ marginTop: "1.5rem" }}>
+            {!isAdminUnlocked ? (
+              <div
+                style={{
+                  maxWidth: "460px",
+                  margin: "2.5rem auto",
+                  padding: "2rem 1.75rem",
+                  borderTop: "4px solid #f97316",
+                  borderRight: "1px solid #f1f5f9",
+                  borderBottom: "1px solid #f1f5f9",
+                  borderLeft: "1px solid #f1f5f9",
+                  borderRadius: "16px",
+                  background: "#ffffff",
+                  boxShadow: "0 12px 30px rgba(15, 23, 42, 0.08)",
+                }}
+              >
+                <h2
+                  style={{
+                    marginTop: 0,
+                    marginBottom: "1rem",
+                    paddingBottom: "0.85rem",
+                    borderBottom: "1px solid #e5e7eb",
+                    fontSize: "1.65rem",
+                    fontWeight: 700,
+                    color: "#111827",
+                  }}
+                >
+                  Espace trésorière
+                </h2>
+                <form onSubmit={handleAdminLogin}>
+                  <div style={{ marginBottom: "1.25rem" }}>
+                    <label
+                      htmlFor="adminPassword"
+                      style={{
+                        display: "block",
+                        marginBottom: "0.5rem",
+                        fontWeight: 600,
+                        fontSize: "0.95rem",
+                        color: "#1f2937",
+                      }}
+                    >
+                      Mot de passe
+                    </label>
+                    <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        id="adminPassword"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "0.8rem 4.8rem 0.8rem 0.9rem",
+                          border: "2px solid #1f2937",
+                          borderRadius: "10px",
+                          fontSize: "1rem",
+                          outline: "none",
+                          boxSizing: "border-box",
+                        }}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+                        style={{
+                          position: "absolute",
+                          right: "0.65rem",
+                          background: "transparent",
+                          border: "none",
+                          color: "#374151",
+                          fontSize: "0.85rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                          padding: "0.25rem 0.4rem",
+                        }}
+                      >
+                        {showPassword ? "Masquer" : "Afficher"}
+                      </button>
+                    </div>
+                  </div>
+                  {passwordError && (
+                    <div className="form-error" role="alert" style={{ marginBottom: "1rem" }}>
+                      {passwordError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    style={{
+                      width: "100%",
+                      padding: "0.85rem 1.2rem",
+                      backgroundColor: "#f97316",
+                      color: "#ffffff",
+                      border: "none",
+                      borderRadius: "10px",
+                      fontSize: "1rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Se connecter
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <>
+                {/* En-tête de la liste des payants et actions rapides */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.75rem",
+                    marginBottom: "1.25rem",
+                  }}
+                >
+                  <div>
+                    <h2 style={{ margin: 0 }}>AEGCM-ADMIN Liste des payants</h2>
+                    <p style={{ margin: "0.25rem 0 0", opacity: 0.8 }}>
+                      {filteredPayants.length} payant(s) — Total : <strong>{totalMontantAdmin.toLocaleString("fr-FR")} F</strong>
+                    </p>
+                  </div>
+
+                  <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+                    <button type="button" className="nav-btn" onClick={loadPayants}>
+                      Actualiser
+                    </button>
+                    <button
+                      type="button"
+                      className="nav-btn active"
+                      onClick={exportPayantsExcel}
+                      disabled={filteredPayants.length === 0}
+                    >
+                      Télécharger Excel (CSV)
+                    </button>
+                    <button type="button" className="nav-btn" onClick={handleAdminLock}>
+                      Verrouiller
+                    </button>
+                    <button type="button" className="nav-btn" onClick={() => goTo("home")}>
+                      Retour à l&apos;accueil
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filtres par type de cotisation et barre de recherche */}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", marginBottom: "1rem" }}>
+                  <button
+                    type="button"
+                    className={`nav-btn${adminFilter === "all" ? " active" : ""}`}
+                    onClick={() => setAdminFilter("all")}
+                  >
+                    Tous
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-btn${adminFilter === "etudiant" ? " active" : ""}`}
+                    onClick={() => setAdminFilter("etudiant")}
+                  >
+                    Cotisations Étudiants
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-btn${adminFilter === "bureau" ? " active" : ""}`}
+                    onClick={() => setAdminFilter("bureau")}
+                  >
+                    Cotisations membre du Bureau
+                  </button>
+                  <input
+                    type="text"
+                    placeholder="Rechercher nom, prénom, filière, mois, Wave..."
+                    value={adminSearch}
+                    onChange={(e) => setAdminSearch(e.target.value)}
+                    style={{ flex: "1 1 240px", padding: "0.5rem 0.75rem" }}
+                  />
+                </div>
+
+                {/* Tableau récapitulatif des payants */}
+                {loadingPayants ? (
+                  <p>Chargement de la liste des payants...</p>
+                ) : filteredPayants.length === 0 ? (
+                  <p>Aucun payant enregistré pour le moment.</p>
+                ) : (
+                  <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                      <thead>
+                        <tr>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Date</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Membre</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Détail</th>
+                          <th style={{ textAlign: "right", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Montant</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Wave (Payeur)</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>ID Transaction</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredPayants.map((item, idx) => {
+                          const fullName =
+                            `${item.lastName || item.nom || ""} ${item.firstName || item.prenom || ""}`.trim() ||
+                            item.member ||
+                            "-";
+                          const monthsText = Array.isArray(item.months)
+                            ? item.months.join(", ")
+                            : item.months || "-";
+                          const refCode = item.reference || item.ref || `AEGCM-${String(item.id || idx + 1).slice(-6)}`;
+                          const amountVal = Number(item.montant ?? item.amount ?? 0) || 0;
+
+                          return (
+                            <tr key={item.id ?? idx}>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
+                                <div>{item.date ? new Date(item.date).toLocaleString("fr-FR") : "-"}</div>
+                                <small style={{ opacity: 0.75 }}>{refCode}</small>
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
+                                <div><strong>{fullName}</strong></div>
+                                {item.filiere && <small style={{ opacity: 0.75 }}>{item.filiere}</small>}
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
+                                <div>{item.type || item.category || "-"}</div>
+                                <small style={{ opacity: 0.75 }}>{monthsText}</small>
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee", textAlign: "right" }}>
+                                <strong>{amountVal.toLocaleString("fr-FR")} F</strong>
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
+                                {item.waveNumber || item.payerWave || item.wave || "-"}
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
+                                {item.transactionId || item.txId || item.idTransaction || "-"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* Pied de page compact sur fond noir avec accès WhatsApp */}
+      <footer
+        style={{
+          marginTop: "2rem",
+          backgroundColor: "#111827",
+          color: "#ffffff",
+          borderTop: "3px solid #ea580c",
+          padding: "1.25rem 1.5rem 0.9rem",
+          fontSize: "0.88rem",
+        }}
+      >
+        <div
+          style={{
+            maxWidth: "1040px",
+            margin: "0 auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: "1rem",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "1rem",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+              <Image
+                src="/logo-aegcm.jpeg"
+                alt="Logo AEGCM"
+                width={44}
+                height={44}
+                style={{ borderRadius: "8px", objectFit: "cover" }}
+              />
+              <div>
+                <div style={{ fontWeight: 700, color: "#ffffff" }}>AEGCM — ESETEC YAMOUSSOUKRO</div>
+                <div style={{ color: "#d1d5db", fontSize: "0.82rem" }}>
+                  WhatsApp : {WHATSAPP_DISPLAY} • Wave : {NUMERO_WAVE}
+                </div>
+              </div>
+            </div>
+
+            <a
+              href={WHATSAPP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                backgroundColor: "#ea580c",
+                color: "#ffffff",
+                textDecoration: "none",
+                padding: "0.45rem 0.9rem",
+                borderRadius: "8px",
+                fontWeight: 600,
+                fontSize: "0.82rem",
+              }}
+            >
+              WhatsApp AEGCM Bureau Exécutif
+            </a>
+          </div>
+
+          <div
+            style={{
+              textAlign: "center",
+              paddingTop: "0.65rem",
+              borderTop: "1px solid #374151",
+              fontSize: "0.78rem",
+              color: "#9ca3af",
+            }}
+          >
+            Copyright © 2026 par AEGCM — Tous droits réservés
+          </div>
+        </div>
+      </footer>
+    </>
+  );
+}
