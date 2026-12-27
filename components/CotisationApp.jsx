@@ -24,7 +24,64 @@ const WAVE_UNIT_AMOUNTS = {
 };
 
 const emptyForm = { lastName: "", firstName: "", filiere: "", waveNumber: "" };
+const ERROR_MESSAGES = {
+  cancelled: "Paiement annulé avant confirmation.",
+  timeout: "Le délai de paiement a expiré.",
+  failed: "Le paiement n'a pas pu aboutir.",
+};
 
+function PaiementReturnBanner() {
+  const [status, setStatus] = useState(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paiement = params.get("paiement");
+
+    if (paiement === "success") {
+      setStatus({
+        type: "success",
+        ref: params.get("ref") || "",
+        message: "Cotisation enregistrée avec succès.",
+      });
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (paiement === "error" || paiement === "failed") {
+      const reason = params.get("reason") || "failed";
+      setStatus({
+        type: "error",
+        ref: params.get("ref") || "",
+        message: ERROR_MESSAGES[reason] || ERROR_MESSAGES.failed,
+      });
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
+
+  if (!status) return null;
+  const isSuccess = status.type === "success";
+
+  return (
+    <div
+      role="alert"
+      className={`mb-4 rounded-lg border px-4 py-3 flex items-center justify-between gap-3 ${
+        isSuccess
+          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+          : "border-red-500/40 bg-red-500/15 text-red-200"
+      }`}
+    >
+      <div>
+        <p className="font-semibold">{status.message}</p>
+        {status.ref && <p className="text-sm opacity-90">Référence : {status.ref}</p>}
+        {!isSuccess && (
+          <p className="text-sm opacity-90">
+            Aucun montant n'a été validé. Tu peux réessayer ou contacter le bureau via WhatsApp.
+          </p>
+        )}
+      </div>
+      <button type="button" onClick={() => setStatus(null)} className="text-sm underline shrink-0">
+        Fermer
+      </button>
+    </div>
+  );
+}
 export default function CotisationApp() {
   const formRef = useRef(null);
 
