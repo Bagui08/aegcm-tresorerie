@@ -214,7 +214,7 @@ export default function AdminPanel() {
                 </thead>
                 <tbody>
                   {visible.length === 0 && (
-                    <tr><td colSpan={8} className="admin-empty">Aucune cotisation dans cette vue.</td></tr>
+                    <tr><td colSpan={9} className="admin-empty">Aucune cotisation dans cette vue.</td></tr>
                   )}
                   {visible.map((p) => (
                     <tr key={p.reference}>
