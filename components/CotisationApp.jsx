@@ -31,6 +31,39 @@ const emptyForm = {
   transactionId: "",
 };
 
+// Formate de manière tolérante les différents champs de date possibles
+function formatPaymentDate(value) {
+  if (!value) return "-";
+  if (typeof value === "number") {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? "-" : d.toLocaleString("fr-FR");
+  }
+  const str = String(value).trim();
+  if (!str) return "-";
+
+  // Si c'est déjà une chaîne FR "JJ/MM/AAAA HH:MM:SS"
+  if (/^\d{2}\/\d{2}\/\d{4}/.test(str)) {
+    return str;
+  }
+
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toLocaleString("fr-FR");
+  }
+  return str;
+}
+
+function getItemRawDate(item) {
+  return (
+    item?.date ??
+    item?.createdAt ??
+    item?.created_at ??
+    item?.timestamp ??
+    item?.submittedAt ??
+    ""
+  );
+}
+
 export default function CotisationApp() {
   const formRef = useRef(null);
 
@@ -129,7 +162,7 @@ export default function CotisationApp() {
       }
 
       if (!res.ok) {
-        throw new Error("Mise à jour du statut refusée par le serveur.");
+        throw new Error(`Mise à jour du statut refusée par le serveur (HTTP ${res.status}).`);
       }
 
       const nowIso = new Date().toISOString();
@@ -281,6 +314,7 @@ export default function CotisationApp() {
 
     setIsSubmitting(true);
     try {
+      const nowIso = new Date().toISOString();
       const res = await fetch("/api/payants", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -294,6 +328,8 @@ export default function CotisationApp() {
           transactionId: txId,
           montant: calculatedWaveTotal,
           status: "pending",
+          date: nowIso,
+          createdAt: nowIso,
         }),
       });
 
@@ -364,7 +400,7 @@ export default function CotisationApp() {
   // Exporte la liste filtrée des payants au format CSV compatible Excel
   function exportPayantsExcel() {
     const headers = [
-      "Date",
+      "Date paiement",
       "Référence",
       "Nom",
       "Prénom",
@@ -375,13 +411,14 @@ export default function CotisationApp() {
       "Wave (Payeur)",
       "ID Transaction",
       "Statut",
+      "Date validation / rejet",
     ];
 
     const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
 
     const rows = filteredPayants.map((item, idx) => {
       const monthsStr = Array.isArray(item.months) ? item.months.join(", ") : item.months || "-";
-      const dateStr = item.date ? new Date(item.date).toLocaleString("fr-FR") : item.createdAt || "-";
+      const dateStr = formatPaymentDate(getItemRawDate(item));
       const refStr = item.reference || item.ref || `AEGCM-${String(item.id || idx + 1).slice(-6)}`;
       const txStr = item.transactionId || item.txId || item.idTransaction || "-";
       const waveStr = item.waveNumber || item.payerWave || item.wave || "-";
@@ -389,6 +426,13 @@ export default function CotisationApp() {
       const statusVal = String(item.status || "pending").toLowerCase();
       const statusLabel =
         statusVal === "validated" ? "Validée" : statusVal === "rejected" ? "Rejetée" : "En attente";
+      const decisionDateRaw =
+        statusVal === "rejected"
+          ? item.rejectedAt || item.updatedAt || ""
+          : statusVal === "validated"
+          ? item.validatedAt || item.updatedAt || ""
+          : "";
+      const decisionDateStr = decisionDateRaw ? formatPaymentDate(decisionDateRaw) : "-";
 
       return [
         escapeCsv(dateStr),
@@ -402,6 +446,7 @@ export default function CotisationApp() {
         escapeCsv(waveStr),
         escapeCsv(txStr),
         escapeCsv(statusLabel),
+        escapeCsv(decisionDateStr),
       ];
     });
 
@@ -945,15 +990,16 @@ export default function CotisationApp() {
                           const statusVal = String(item.status || "pending").toLowerCase();
                           const rowKey = refCode || txId || String(item.id ?? idx);
                           const isUpdating = updatingKey === rowKey;
+                          const paymentDateText = formatPaymentDate(getItemRawDate(item));
 
                           return (
                             <tr key={item.id ?? idx}>
                               <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
-                                <div>{item.date ? new Date(item.date).toLocaleString("fr-FR") : "-"}</div>
+                                <div>{paymentDateText}</div>
                                 <small style={{ opacity: 0.75 }}>{refCode}</small>
                                 {statusVal === "rejected" && item.rejectedAt && (
                                   <div style={{ fontSize: "0.75rem", color: "#dc2626" }}>
-                                    Rejetée le {new Date(item.rejectedAt).toLocaleString("fr-FR")}
+                                    Rejetée le {formatPaymentDate(item.rejectedAt)}
                                   </div>
                                 )}
                               </td>
