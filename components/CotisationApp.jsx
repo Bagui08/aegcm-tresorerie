@@ -54,9 +54,11 @@ export default function CotisationApp() {
   const [showPassword, setShowPassword] = useState(false);
   const [passwordError, setPasswordError] = useState("");
 
-  // Données, filtres et recherche de la liste des payants dans l'espace admin
+  // Données, filtres, recherche et erreurs de l'espace admin
   const [payants, setPayants] = useState([]);
   const [loadingPayants, setLoadingPayants] = useState(false);
+  const [adminError, setAdminError] = useState("");
+  const [updatingKey, setUpdatingKey] = useState("");
   const [adminSearch, setAdminSearch] = useState("");
   const [adminFilter, setAdminFilter] = useState("all");
 
@@ -80,6 +82,7 @@ export default function CotisationApp() {
   // Récupère la liste des payants depuis l'API
   const loadPayants = useCallback(async () => {
     setLoadingPayants(true);
+    setAdminError("");
     try {
       const res = await fetch("/api/payants", { cache: "no-store" });
       const data = await res.json();
@@ -93,10 +96,62 @@ export default function CotisationApp() {
       setPayants(list);
     } catch {
       setPayants([]);
+      setAdminError("Impossible de charger la liste des payants.");
     } finally {
       setLoadingPayants(false);
     }
   }, []);
+
+  // Met à jour le statut d'une cotisation ("validated" ou "rejected")
+  async function updatePaymentStatus(item, nextStatus) {
+    const ref = item?.reference || item?.ref || "";
+    const id = item?.id ?? "";
+    const txId = item?.transactionId || item?.txId || item?.idTransaction || "";
+    const key = ref || txId || String(id);
+    if (!key) return;
+
+    setAdminError("");
+    setUpdatingKey(key);
+
+    try {
+      let res = await fetch("/api/admin/payments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, reference: ref, transactionId: txId, status: nextStatus }),
+      });
+
+      if (!res.ok && (res.status === 404 || res.status === 405)) {
+        res = await fetch("/api/payants", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, reference: ref, transactionId: txId, status: nextStatus }),
+        });
+      }
+
+      if (!res.ok) {
+        throw new Error("Mise à jour du statut refusée par le serveur.");
+      }
+
+      const nowIso = new Date().toISOString();
+      setPayants((prev) =>
+        prev.map((p, idx) => {
+          const pKey = p?.reference || p?.ref || p?.transactionId || String(p?.id ?? idx);
+          if (pKey !== key) return p;
+          return {
+            ...p,
+            status: nextStatus,
+            rejectedAt: nextStatus === "rejected" ? nowIso : p.rejectedAt,
+            validatedAt: nextStatus === "validated" ? nowIso : p.validatedAt,
+          };
+        })
+      );
+      await loadPayants();
+    } catch (err) {
+      setAdminError(err?.message || "Impossible de modifier le statut.");
+    } finally {
+      setUpdatingKey("");
+    }
+  }
 
   // Recharge les payants dès que l'espace admin est déverrouillé
   useEffect(() => {
@@ -109,6 +164,7 @@ export default function CotisationApp() {
   function goTo(nextView) {
     setView(nextView);
     setPasswordError("");
+    setAdminError("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -259,17 +315,24 @@ export default function CotisationApp() {
     }
   }
 
-  // Filtre les payants selon la catégorie choisie et le texte de recherche
+  // Filtre les payants selon l'onglet choisi (dont "Cotisations rejetées") et la recherche
   const filteredPayants = useMemo(() => {
     const q = adminSearch.trim().toLowerCase();
     return payants.filter((item) => {
-      const typeVal = String(item.type || item.category || "").toLowerCase();
-      if (adminFilter === "etudiant" && !typeVal.includes("étudiant") && !typeVal.includes("etudiant")) {
-        return false;
+      const statusVal = String(item.status || "pending").toLowerCase();
+      if (adminFilter === "rejected") {
+        if (statusVal !== "rejected") return false;
+      } else {
+        if (statusVal === "rejected") return false;
+        const typeVal = String(item.type || item.category || "").toLowerCase();
+        if (adminFilter === "etudiant" && !typeVal.includes("étudiant") && !typeVal.includes("etudiant")) {
+          return false;
+        }
+        if (adminFilter === "bureau" && !typeVal.includes("bureau")) {
+          return false;
+        }
       }
-      if (adminFilter === "bureau" && !typeVal.includes("bureau")) {
-        return false;
-      }
+
       if (!q) return true;
 
       const fullName = `${item.lastName || ""} ${item.firstName || ""} ${item.member || item.nom || ""}`;
@@ -279,17 +342,23 @@ export default function CotisationApp() {
       const waveNum = item.waveNumber || item.payerWave || item.wave || "";
       const filiere = item.filiere || "";
 
-      return [fullName, monthsText, refText, txId, waveNum, filiere, typeVal]
+      return [fullName, monthsText, refText, txId, waveNum, filiere, statusVal]
         .join(" ")
         .toLowerCase()
         .includes(q);
     });
   }, [payants, adminSearch, adminFilter]);
 
-  // Calcule le total des montants affichés dans l'espace admin
+  // Calcule le total des montants affichés dans l'onglet actif
   const totalMontantAdmin = useMemo(
     () => filteredPayants.reduce((sum, item) => sum + (Number(item.montant ?? item.amount ?? 0) || 0), 0),
     [filteredPayants]
+  );
+
+  // Nombre de cotisations rejetées pour le badge sur l'onglet
+  const rejectedCount = useMemo(
+    () => payants.filter((item) => String(item.status || "pending").toLowerCase() === "rejected").length,
+    [payants]
   );
 
   // Exporte la liste filtrée des payants au format CSV compatible Excel
@@ -317,6 +386,9 @@ export default function CotisationApp() {
       const txStr = item.transactionId || item.txId || item.idTransaction || "-";
       const waveStr = item.waveNumber || item.payerWave || item.wave || "-";
       const amountNum = Number(item.montant ?? item.amount ?? 0) || 0;
+      const statusVal = String(item.status || "pending").toLowerCase();
+      const statusLabel =
+        statusVal === "validated" ? "Validée" : statusVal === "rejected" ? "Rejetée" : "En attente";
 
       return [
         escapeCsv(dateStr),
@@ -329,7 +401,7 @@ export default function CotisationApp() {
         escapeCsv(amountNum),
         escapeCsv(waveStr),
         escapeCsv(txStr),
-        escapeCsv(item.status || "pending"),
+        escapeCsv(statusLabel),
       ];
     });
 
@@ -633,7 +705,7 @@ export default function CotisationApp() {
           </div>
         </section>
 
-        {/* Vue Espace Admin : connexion sécurisée puis liste filtrable et exportable des payants */}
+        {/* Vue Espace Admin : connexion sécurisée puis liste filtrable, validation/rejet et export */}
         {view === ADMIN_VIEW && (
           <section aria-label="Espace Administrateur — Liste des payants" style={{ marginTop: "1.5rem" }}>
             {!isAdminUnlocked ? (
@@ -752,9 +824,14 @@ export default function CotisationApp() {
                   }}
                 >
                   <div>
-                    <h2 style={{ margin: 0 }}>AEGCM-ADMIN Liste des payants</h2>
+                    <h2 style={{ margin: 0 }}>
+                      {adminFilter === "rejected"
+                        ? "AEGCM-ADMIN Cotisations rejetées"
+                        : "AEGCM-ADMIN Liste des payants"}
+                    </h2>
                     <p style={{ margin: "0.25rem 0 0", opacity: 0.8 }}>
-                      {filteredPayants.length} payant(s) — Total : <strong>{totalMontantAdmin.toLocaleString("fr-FR")} F</strong>
+                      {filteredPayants.length} entrée(s) — Total :{" "}
+                      <strong>{totalMontantAdmin.toLocaleString("fr-FR")} F</strong>
                     </p>
                   </div>
 
@@ -779,7 +856,13 @@ export default function CotisationApp() {
                   </div>
                 </div>
 
-                {/* Filtres par type de cotisation et barre de recherche */}
+                {adminError && (
+                  <div className="form-error" role="alert" style={{ marginBottom: "1rem" }}>
+                    {adminError}
+                  </div>
+                )}
+
+                {/* Filtres par type de cotisation, onglet rejetées et barre de recherche */}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", marginBottom: "1rem" }}>
                   <button
                     type="button"
@@ -802,6 +885,18 @@ export default function CotisationApp() {
                   >
                     Cotisations membre du Bureau
                   </button>
+                  <button
+                    type="button"
+                    className={`nav-btn${adminFilter === "rejected" ? " active" : ""}`}
+                    style={
+                      adminFilter === "rejected"
+                        ? { backgroundColor: "#dc2626", color: "#ffffff", borderColor: "#dc2626" }
+                        : { borderColor: "#dc2626", color: "#dc2626" }
+                    }
+                    onClick={() => setAdminFilter("rejected")}
+                  >
+                    Cotisations rejetées ({rejectedCount})
+                  </button>
                   <input
                     type="text"
                     placeholder="Rechercher nom, prénom, filière, mois, Wave..."
@@ -813,9 +908,13 @@ export default function CotisationApp() {
 
                 {/* Tableau récapitulatif des payants */}
                 {loadingPayants ? (
-                  <p>Chargement de la liste des payants...</p>
+                  <p>Chargement de la liste...</p>
                 ) : filteredPayants.length === 0 ? (
-                  <p>Aucun payant enregistré pour le moment.</p>
+                  <p>
+                    {adminFilter === "rejected"
+                      ? "Aucune cotisation rejetée pour le moment."
+                      : "Aucun payant enregistré pour le moment."}
+                  </p>
                 ) : (
                   <div style={{ overflowX: "auto" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -827,6 +926,8 @@ export default function CotisationApp() {
                           <th style={{ textAlign: "right", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Montant</th>
                           <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Wave (Payeur)</th>
                           <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>ID Transaction</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Statut</th>
+                          <th style={{ textAlign: "left", padding: "0.6rem", borderBottom: "1px solid #ccc" }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -839,13 +940,22 @@ export default function CotisationApp() {
                             ? item.months.join(", ")
                             : item.months || "-";
                           const refCode = item.reference || item.ref || `AEGCM-${String(item.id || idx + 1).slice(-6)}`;
+                          const txId = item.transactionId || item.txId || item.idTransaction || "";
                           const amountVal = Number(item.montant ?? item.amount ?? 0) || 0;
+                          const statusVal = String(item.status || "pending").toLowerCase();
+                          const rowKey = refCode || txId || String(item.id ?? idx);
+                          const isUpdating = updatingKey === rowKey;
 
                           return (
                             <tr key={item.id ?? idx}>
                               <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
                                 <div>{item.date ? new Date(item.date).toLocaleString("fr-FR") : "-"}</div>
                                 <small style={{ opacity: 0.75 }}>{refCode}</small>
+                                {statusVal === "rejected" && item.rejectedAt && (
+                                  <div style={{ fontSize: "0.75rem", color: "#dc2626" }}>
+                                    Rejetée le {new Date(item.rejectedAt).toLocaleString("fr-FR")}
+                                  </div>
+                                )}
                               </td>
                               <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
                                 <div><strong>{fullName}</strong></div>
@@ -862,7 +972,79 @@ export default function CotisationApp() {
                                 {item.waveNumber || item.payerWave || item.wave || "-"}
                               </td>
                               <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee" }}>
-                                {item.transactionId || item.txId || item.idTransaction || "-"}
+                                {txId || "-"}
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee", whiteSpace: "nowrap" }}>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "0.2rem 0.55rem",
+                                    borderRadius: "999px",
+                                    fontSize: "0.78rem",
+                                    fontWeight: 600,
+                                    backgroundColor:
+                                      statusVal === "validated"
+                                        ? "#dcfce7"
+                                        : statusVal === "rejected"
+                                        ? "#fee2e2"
+                                        : "#fef3c7",
+                                    color:
+                                      statusVal === "validated"
+                                        ? "#166534"
+                                        : statusVal === "rejected"
+                                        ? "#991b1b"
+                                        : "#92400e",
+                                  }}
+                                >
+                                  {statusVal === "validated"
+                                    ? "Validée"
+                                    : statusVal === "rejected"
+                                    ? "Rejetée"
+                                    : "En attente"}
+                                </span>
+                              </td>
+                              <td style={{ padding: "0.6rem", borderBottom: "1px solid #eee", whiteSpace: "nowrap" }}>
+                                {statusVal !== "validated" && (
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating}
+                                    onClick={() => updatePaymentStatus(item, "validated")}
+                                    style={{
+                                      marginRight: "0.35rem",
+                                      padding: "0.35rem 0.65rem",
+                                      backgroundColor: "#16a34a",
+                                      color: "#ffffff",
+                                      border: "none",
+                                      borderRadius: "6px",
+                                      fontSize: "0.8rem",
+                                      fontWeight: 600,
+                                      cursor: isUpdating ? "not-allowed" : "pointer",
+                                      opacity: isUpdating ? 0.6 : 1,
+                                    }}
+                                  >
+                                    Valider
+                                  </button>
+                                )}
+                                {statusVal !== "rejected" && (
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating}
+                                    onClick={() => updatePaymentStatus(item, "rejected")}
+                                    style={{
+                                      padding: "0.35rem 0.65rem",
+                                      backgroundColor: "#dc2626",
+                                      color: "#ffffff",
+                                      border: "none",
+                                      borderRadius: "6px",
+                                      fontSize: "0.8rem",
+                                      fontWeight: 600,
+                                      cursor: isUpdating ? "not-allowed" : "pointer",
+                                      opacity: isUpdating ? 0.6 : 1,
+                                    }}
+                                  >
+                                    Rejeter
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
