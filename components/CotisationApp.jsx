@@ -23,7 +23,13 @@ const WAVE_UNIT_AMOUNTS = {
   bureau: 1010,
 };
 
-const emptyForm = { lastName: "", firstName: "", filiere: "", waveNumber: "" };
+const emptyForm = {
+  lastName: "",
+  firstName: "",
+  filiere: "",
+  waveNumber: "",
+  transactionId: "",
+};
 
 export default function CotisationApp() {
   const formRef = useRef(null);
@@ -32,11 +38,14 @@ export default function CotisationApp() {
   const [view, setView] = useState("home");
   const [welcome, setWelcome] = useState("show");
 
-  // État du formulaire de cotisation
+  // État du formulaire de cotisation et du flux manuel en 2 étapes
   const [type, setType] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [months, setMonths] = useState([]);
   const [formError, setFormError] = useState("");
+  const [submitSuccess, setSubmitSuccess] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [waveOpened, setWaveOpened] = useState(false);
   const [copied, setCopied] = useState(false);
 
   // Authentification et visibilité du mot de passe pour l'espace trésorière
@@ -129,6 +138,8 @@ export default function CotisationApp() {
   function selectType(nextType) {
     setType(nextType);
     setFormError("");
+    setSubmitSuccess("");
+    setWaveOpened(false);
     setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   }
 
@@ -156,24 +167,65 @@ export default function CotisationApp() {
     }
   }
 
-  // Valide le formulaire, enregistre le payant puis redirige vers Wave avec le montant calculé (206F / 1010F par mois)
-  async function payer(event) {
+  // Valide les informations de base avant d'ouvrir Wave
+  function validateBaseForm() {
+    const valeur = calculatedWaveTotal;
+    if (!form.lastName.trim() || !form.firstName.trim()) {
+      return "Veuillez renseigner votre nom et votre prénom.";
+    }
+    if (!form.filiere) {
+      return "Veuillez sélectionner votre filière.";
+    }
+    if (months.length === 0) {
+      return "Veuillez sélectionner au moins un mois.";
+    }
+    if (!valeur || valeur < 100) {
+      return "Montant invalide (minimum 100 FCFA).";
+    }
+    if (form.waveNumber.trim() && !isValidPhone(form.waveNumber.trim())) {
+      return "Numéro Wave invalide : saisissez 10 chiffres (ex. 0700000000).";
+    }
+    return "";
+  }
+
+  // Étape 1 : ouvre Wave dans un nouvel onglet SANS enregistrer dans /api/payants
+  function handleOpenWave() {
+    setFormError("");
+    setSubmitSuccess("");
+
+    const errorMsg = validateBaseForm();
+    if (errorMsg) {
+      setFormError(errorMsg);
+      return;
+    }
+
+    const separateur = WAVE_LIEN.includes("?") ? "&" : "?";
+    const waveUrl = `${WAVE_LIEN}${separateur}amount=${calculatedWaveTotal}`;
+    window.open(waveUrl, "_blank", "noopener,noreferrer");
+    setWaveOpened(true);
+  }
+
+  // Étape 2 : enregistre la cotisation UNIQUEMENT après confirmation manuelle + ID transaction
+  async function handleConfirmPayment(event) {
     if (event) event.preventDefault();
     setFormError("");
+    setSubmitSuccess("");
 
-    const valeur = calculatedWaveTotal;
-    if (!valeur || valeur < 100) {
-      setFormError("Montant invalide (minimum 100 FCFA).");
+    const errorMsg = validateBaseForm();
+    if (errorMsg) {
+      setFormError(errorMsg);
       return;
     }
 
-    if (form.waveNumber.trim() && !isValidPhone(form.waveNumber.trim())) {
-      setFormError("Numéro Wave invalide : saisissez 10 chiffres (ex. 0700000000).");
+    const txId = form.transactionId.trim();
+    if (txId.length < 4) {
+      setFormError("Veuillez saisir l'ID de transaction Wave (minimum 4 caractères) après paiement.");
       return;
     }
 
+    setIsSubmitting(true);
     try {
-      await fetch("/api/payants", {
+      const res = await fetch("/api/payants", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -183,14 +235,28 @@ export default function CotisationApp() {
           type: category ? category.formTitle : activeType,
           months,
           waveNumber: form.waveNumber.trim(),
-          montant: valeur,
+          transactionId: txId,
+          montant: calculatedWaveTotal,
+          status: "pending",
         }),
       });
-    } catch {
-    }
 
-    const separateur = WAVE_LIEN.includes("?") ? "&" : "?";
-    window.location.href = `${WAVE_LIEN}${separateur}amount=${valeur}`;
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || "Impossible d'enregistrer la cotisation.");
+      }
+
+      setSubmitSuccess(
+        `Cotisation déclarée (ID : ${txId}). Elle apparaît en attente de vérification dans l'espace trésorière.`
+      );
+      setForm(emptyForm);
+      setMonths([]);
+      setWaveOpened(false);
+    } catch (err) {
+      setFormError(err?.message || "Erreur réseau lors de l'enregistrement.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   // Filtre les payants selon la catégorie choisie et le texte de recherche
@@ -239,6 +305,7 @@ export default function CotisationApp() {
       "Montant (FCFA)",
       "Wave (Payeur)",
       "ID Transaction",
+      "Statut",
     ];
 
     const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
@@ -262,6 +329,7 @@ export default function CotisationApp() {
         escapeCsv(amountNum),
         escapeCsv(waveStr),
         escapeCsv(txStr),
+        escapeCsv(item.status || "pending"),
       ];
     });
 
@@ -316,7 +384,7 @@ export default function CotisationApp() {
       </header>
 
       <main className="main-container">
-        {/* Vue Accueil : choix du type de cotisation et formulaire de paiement Wave */}
+        {/* Vue Accueil : choix du type de cotisation et formulaire de paiement Wave manuel */}
         <div id="homeView" className={view === "home" ? "" : "hidden"}>
           <section className="hero-stage" aria-live="polite">
             {welcome !== "done" && (
@@ -373,7 +441,7 @@ export default function CotisationApp() {
               </span>
             </div>
 
-            <form id="cotisationForm" onSubmit={payer} noValidate>
+            <form id="cotisationForm" onSubmit={handleConfirmPayment} noValidate>
               {/* Bloc numéro Wave de réception avec bouton copier */}
               <div className="amount-box" style={{ marginBottom: "1.25rem" }}>
                 <div className="helper-text">Numéro Wave de réception</div>
@@ -437,14 +505,82 @@ export default function CotisationApp() {
                     Montant Wave : {calculatedWaveTotal} F
                   </div>
                 </div>
-                <div className="merchant-badge">Redirection directe Wave</div>
+                <div className="merchant-badge">Étape 1 : Wave • Étape 2 : Preuve</div>
               </div>
 
-              {formError && <div className="form-error" role="alert">{formError}</div>}
-
-              <button type="submit" className="pay-wave-btn" onClick={payer}>
-                Payer avec Wave
+              {/* Étape 1 : ouverture Wave sans écriture en base */}
+              <button type="button" className="pay-wave-btn" onClick={handleOpenWave}>
+                1. Payer avec Wave (nouvel onglet)
               </button>
+
+              {/* Étape 2 : déclaration uniquement après paiement effectif */}
+              <div
+                style={{
+                  marginTop: "1rem",
+                  padding: "1rem",
+                  borderRadius: "12px",
+                  border: "1px solid #e5e7eb",
+                  backgroundColor: "#f9fafb",
+                }}
+              >
+                <div className="field-group" style={{ marginBottom: "0.75rem" }}>
+                  <label htmlFor="transactionId">2. ID de transaction Wave (obligatoire après paiement)</label>
+                  <span className="helper-text">
+                    Si vous quittez Wave sans payer, n&apos;envoyez pas ce formulaire : rien ne sera enregistré.
+                  </span>
+                  <input
+                    type="text"
+                    id="transactionId"
+                    name="transactionId"
+                    placeholder="Ex. T123456789ABC"
+                    value={form.transactionId}
+                    onChange={updateField}
+                  />
+                </div>
+
+                {waveOpened && (
+                  <p className="helper-text" style={{ color: "#ea580c", marginBottom: "0.6rem" }}>
+                    Wave est ouvert dans l&apos;autre onglet. Une fois le prélèvement effectué, saisissez l&apos;ID puis confirmez.
+                  </p>
+                )}
+
+                {formError && (
+                  <div className="form-error" role="alert" style={{ marginBottom: "0.75rem" }}>
+                    {formError}
+                  </div>
+                )}
+
+                {submitSuccess && (
+                  <div
+                    role="status"
+                    style={{
+                      marginBottom: "0.75rem",
+                      padding: "0.75rem 1rem",
+                      borderRadius: "8px",
+                      backgroundColor: "#ecfdf5",
+                      color: "#065f46",
+                      border: "1px solid #a7f3d0",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {submitSuccess}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="back-home-btn"
+                  disabled={isSubmitting}
+                  style={{
+                    width: "100%",
+                    backgroundColor: "#111827",
+                    color: "#ffffff",
+                    borderColor: "#111827",
+                  }}
+                >
+                  {isSubmitting ? "Enregistrement..." : "Confirmer mon paiement effectué"}
+                </button>
+              </div>
             </form>
           </section>
         </div>
